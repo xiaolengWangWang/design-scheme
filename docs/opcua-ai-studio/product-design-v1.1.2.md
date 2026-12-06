@@ -1,6 +1,6 @@
 # OPC UA AI Studio 产品与技术设计方案
 
-**设计文档版本：v1.0.0**  
+**设计文档版本：v1.0.1**  
 **产品基线：OPC UA AI Studio v1.1.2**  
 **基线核对日期：2026-12-06**  
 **产品仓库：xiaolengWangWang/opcua-ai-studio**  
@@ -311,6 +311,8 @@ CLI 支持：
 - 0：所选任务成功。
 - 1：通讯、点位、记录或读回失败。
 - 2：参数错误或未获写入允许。
+
+**CLI 记录器差异（v1.1.2 当前 main）：**桌面版和 Linux Web 通过 service.Controller 使用 SQLite v1.6.0 的 UnifiedRecorder，新卷写入统一 events / event_payloads 模型；CLI 的 -record 仍调用 recorder.OpenDaily，写入旧 Recorder 的 packets.sqlite3 分卷及旧表结构。因此 CLI 记录尚未统一到 v1.6.0，CLI 与桌面/Web 的新记录不能按同一事件模型直接查询。后续应将 CLI 新记录适配到 UnifiedRecorder，并保留旧 packets.sqlite3 的只读兼容；不得在 CLI 启动时自动改写旧库。
 
 ### 3.8 Windows GUI 与 Linux Web
 
@@ -941,6 +943,14 @@ RING/ERROR_AUTO 必须使用有界磁盘段环形缓冲，不能只依赖内存�
 7. 旧数据库只读兼容和显式迁移/回滚设计。
 8. 真实 OPC UA 服务事件样本 10,000 events/s 突发测试。
 
+### P1：统一 CLI / Desktop / Web 记录器
+
+1. CLI -record 从旧 Recorder 切换到 UnifiedRecorder，使用与桌面/Web 相同的 v1.6 events / event_payloads 数据模型。
+2. 统一会话 UID、RequestID、连接事件、运行日志、请求/响应元数据和错误状态。
+3. 旧 packets.sqlite3 保持只读兼容；不自动迁移、不覆盖、不删除历史库。
+4. 增加 CLI 记录目录、会话起止、异常退出、写入失败和关闭排空测试。
+5. Windows / Linux 验收 CLI 与桌面/Web 新建卷 schema 一致，批量事件和原始载荷可追溯。
+
 ### P1：OPC UA 专属原始 Chunk 证据
 
 1. 在 OPC UA TCP/UACP 消息边界捕获 TX/RX 原始 Chunk。
@@ -1096,6 +1106,7 @@ RING/ERROR_AUTO 必须使用有界磁盘段环形缓冲，不能只依赖内存�
 - 产品版本以 cmd/opcua-ai/main.go、当前 main 和 GitHub Release 为准。
 - v1.1.2 是正式发行版；SQLite v1.6.0 的核心事件模型和可靠性修复已进入当前 main。
 - 完整 Volume manifest、WAL checkpoint 受阻恢复、gzip 封存和真实现场吞吐仍是待完成项。
+- 桌面和 Linux Web 新记录使用 SQLite v1.6 UnifiedRecorder；CLI 的 -record 仍写入旧 Recorder / packets.sqlite3，统一记录器适配尚未完成。
 - 当前通讯记录是服务级事件，不是完整 OPC UA 原始 Chunk 或 PCAPNG。
 - .uacap、EVR1、opcua_* 专属原始报文表和故障自动抓包是设计目标，不得写成当前已实现。
 - 旧完整功能清单仅作为研究参考，当前精简范围仍受主程序 30 MB 和“只做常用功能”约束。
@@ -1107,4 +1118,5 @@ RING/ERROR_AUTO 必须使用有界磁盘段环形缓冲，不能只依赖内存�
 
 | 版本 | 日期 | 修订内容 |
 |---|---|---|
+| v1.0.1 | 2026-12-06 | 补充 CLI -record 仍使用旧 Recorder / packets.sqlite3 的实现差距，并增加 Desktop / Web / CLI 统一记录器的实施与验收要求 |
 | v1.0.0 | 2026-12-06 | 首次建立 OPC UA AI Studio 完整产品与技术设计方案；核对 v1.1.2 正式 Release、main、现有功能、GUI、SQLite v1.6.0 实现差距和 OPC UA 专属 .uacap / 多 Chunk / PCAPNG / 故障捕获规范 |
