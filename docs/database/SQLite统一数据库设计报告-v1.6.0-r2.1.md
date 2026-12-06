@@ -243,7 +243,7 @@ LIMIT 500;
 ## 九、来源与评审待确认
 
 - [v1.4 原始设计报告](https://docs.google.com/document/d/1bp9M4k4OPLctpuOQQO-R4e3a5kk6aEv3/edit)：沿用连接池分档、核心 API、外部工具视图、滚动压缩和四仓迁移要求。原稿中的并发示例不直接复用，以本文事务和分卷交接契约为准。
-- [v1.5 技术评审稿](https://chatgpt.com/library?file_id=libfile_ac5a75e37134819190c41f527fcd68e1&account_id=personal)：沿用提交语义、WAL 检查点、只读旧库迁移、全卷异常统计和默认脱敏。
+- v1.5 技术评审稿（内部留存，不公开资源链接）：沿用提交语义、WAL 检查点、只读旧库迁移、全卷异常统计和默认脱敏。
 - 实施前定案：各仓实际发布平台与旧库样本；各协议实际帧长和突发时长；磁盘峰值与拒收预算；是否有部署必须使用 `synchronous=FULL`。分别记录通过基准，不替未实测平台承诺兼容。
 
 
