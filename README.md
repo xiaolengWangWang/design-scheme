@@ -27,7 +27,7 @@
 - 正式 Release 提供 Windows x64 桌面包、CLI/模拟器工具包，以及 Linux amd64、arm64、loong64 包。
 - Windows 主程序实际大小 29,395,456 字节，符合 30,000,000 字节上限。
 - 当前已实现 Endpoint 发现、证书/安全配置、节点浏览、单点/批量/全量读取、质量筛选、CSV/viSCADA 属性表、单点写入确认和读回、轮询、记录、趋势、AI 诊断、CLI、模拟器和 Linux loopback Web。
-- 当前通讯记录以服务级事件为主，不是 OPC UA 原始 TCP Chunk 或 PCAPNG。
+- 当前通讯记录以服务级事件为主，不是 OPC UA 原始 TCP Chunk 或 PCAPNG；桌面/Web 使用 UnifiedRecorder，新版 CLI 的 -record 仍走旧 Recorder 格式，需单独统一。
 - 完整 Volume manifest、WAL checkpoint 受阻恢复、gzip 封存、现场吞吐验收，以及 OPC UA 专属 .uacap/EVR1、多 Chunk 重组、PCAPNG 和故障自动捕获仍需实施。
 - 保持主程序 30 MB 上限和“先做常用功能”的精简范围；Subscription、HistoryRead、方法调用、Pub/Sub、OPC Classic DA 等不预先开发。
 
