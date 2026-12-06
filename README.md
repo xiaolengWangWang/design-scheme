@@ -18,7 +18,7 @@
 | [SQLite 统一数据库设计报告](docs/database/SQLite统一数据库设计报告-v1.6.0-r2.1.md) | v1.6.0-r2.1 | 存储内核、数据表、索引、写入、原始文件一致性、分卷归档、恢复及压力验收 |
 | [工业调试软件日志与原始报文设计报告](docs/logging/工业调试软件日志与原始报文设计报告-v1.0.2.md) | v1.0.2 | 四软件独立日志分类、原始报文格式、TCP 抓包、异常响应和诊断包 |
 | [Modbus AI Studio 产品与技术设计方案](docs/modbus-ai-studio/product-design-v2.8.0.md) | v2.8.0 | 现有功能盘点、总体架构、SQLite v1.6.0 建设路线、平台差异和验收标准 |
-| [OPC UA AI Studio 产品与技术设计方案](docs/opcua-ai-studio/product-design-v1.1.2.md) | 文档 v1.0.1 / 产品基线 v1.1.2 | 当前功能盘点、Endpoint/证书安全、节点浏览、点位读取与控制、紧凑 GUI、SQLite v1.6.0 差距、.uacap 多 Chunk、PCAPNG 和验收标准 |
+| [OPC UA AI Studio 产品与技术设计方案](docs/opcua-ai-studio/product-design-v1.1.2.md) | 文档 v1.0.2 / 产品基线 v1.1.2 | 当前功能盘点、Endpoint/证书安全、节点浏览、点位读取与控制、紧凑 GUI、SQLite v1.6.0 差距、.uacap 多 Chunk、PCAPNG 和验收标准 |
 | [S7 AI Studio 产品与技术设计方案](docs/s7-ai-studio/product-design-v1.6.0.md) | 文档 v1.0.0 / 产品基线 v1.6.0 | S7 当前功能盘点、经典 S7 TCP、PLC 系列兼容边界、点位控制、GUI、专属 SQLite 证据模型、EVR1、PCAPNG、诊断和发版验收 |
 
 ## OPC UA AI Studio 当前基线
