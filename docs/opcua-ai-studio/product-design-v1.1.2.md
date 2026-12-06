@@ -1,6 +1,6 @@
 # OPC UA AI Studio 产品与技术设计方案
 
-**设计文档版本：v1.0.1**  
+**设计文档版本：v1.0.2**  
 **产品基线：OPC UA AI Studio v1.1.2**  
 **基线核对日期：2026-12-06**  
 **产品仓库：xiaolengWangWang/opcua-ai-studio**  
@@ -601,6 +601,36 @@ events 记录服务级 TX/RX/SYS 事件，字段包括 RequestID、方向、状�
 | 现场吞吐 | Release 测试不等于真实现场样本压测 | 用可追溯 OPC UA 样本做 10,000 events/s 突发验收 |
 | 完整性检查 | 当前核心事件库有 schema、外键和查询测试 | 增加完整 Volume / 外部原始证据逐文件校验 |
 
+### 7.5 SQLite v1.6.0-r2.1 对照核查（2026-12-06）
+
+以《SQLite统一数据库设计报告 v1.6.0-r2.1》为准，当前产品 main 与开发分支必须分开统计，不能把开发分支能力写成正式版能力。
+
+**已核实的 main 基线：**
+- 统一事件库仍有 `sessions.total_frames / error_frames`，r2.1 要求迁移为 `total_events / error_events`，并重建计数触发器和统计视图。
+- 当前 main 尚无 `volume_archives` / `volume_archive_items`。
+- 当前 main 尚无 OPC UA `opcua_capture_files`、`opcua_pcap_files`、`opcua_write_batches`、`opcua_raw_chunks`、`opcua_reassembled_messages`、`opcua_decoded_messages`、TCP packet 索引、专属 logs/errors、capture runs/windows/gaps 和 service-call 关联表。
+- 当前通讯事件记录仍是服务级事件；没有 UACAP/EVR1 原始段写入器，也没有 PCAPNG OS 抓包实现。
+
+**开发分支 `feat/opcua-sqlite-v1.6.0-archive-v1.0.0` 的增量：**
+- 已增加 schema migration v4：`volume_archives`、`volume_archive_items`、`opcua_capture_files`、`opcua_pcap_files`、`opcua_write_batches`。
+- 现有 gzip 代码仍只是 SQLite 数据库文件归档，不符合 r2.1 完整 Volume 归档。
+- 已增加 fail-closed 防护：只要卷中存在已登记 UACAP 或 PCAPNG 文件，SQLite-only 归档就拒绝执行，防止遗漏原始证据。
+- PR #3 保持 Draft，不能合并或发版为完整 Volume 归档。
+
+**r2.1 必须遵守的文件模型：**
+- 每个软件独立 `*_capture_files`，只登记协议 EVR1 原始段；PCAPNG 使用独立 `*_pcap_files`。
+- 文件状态固定为 0=ACTIVE、1=SEALING、2=SEALED、3=VERIFIED、4=QUARANTINED；`indexed_size_bytes <= durable_size_bytes <= size_bytes`。
+- 产品文件头 72 字节；OPC UA magic 为 `UACAP\\0\\0\\0`，product_id=2；UUID 使用 RFC 4122 canonical 16-byte 顺序。
+- EVR1 记录头 88 字节，之后是原始 payload 和 12 字节尾部；`record_len = raw_len + 100`，`file_offset = record_offset + 88`。
+- `capture_uid` 在捕获边界生成并在重试中保持不变；`batch_uid` 用于组批；`record_seq` 在单文件内从 1 严格递增。
+- `captured_at_ns` 是原始索引的权威 UTC 纳秒时间；原始 payload SHA-256 与完整 EVR1 批次 SHA-256 分开计算。
+- PCAPNG 保持标准 block，不套用 EVR1，不被解析器改写。
+
+**完整 Volume 归档验收：**
+归档必须在同一 Volume 内包含 `index.sqlite`、全部 UACAP 段、全部 PCAPNG 文件、`manifest.json` 和 `checksums.sha256`。先封存并切换活动卷，再等待所有文件 Sync/关闭、释放读池、完成 WAL TRUNCATE checkpoint；通过 SQLite Backup API 或 `VACUUM INTO` 创建快照。归档发布前必须完整解压复核 SHA-256、EVR1、PCAPNG、SQLite integrity/foreign-key、批次和偏移关系。归档表登记 VERIFIED 后才可进入淘汰候选；源卷删除仍需检查读者、诊断包、冻结窗口引用和回滚策略。
+
+**禁止的验收口径：** 单独压缩 `index.sqlite`、只验证 gzip 解压、只验证 SQLite integrity_check，均不能称为 r2.1 Volume 归档通过。
+
 ### 7.4 新旧数据库兼容规则
 
 - 不在应用启动时自动迁移旧 packets.sqlite3。
@@ -1105,7 +1135,7 @@ RING/ERROR_AUTO 必须使用有界磁盘段环形缓冲，不能只依赖内存�
 
 - 产品版本以 cmd/opcua-ai/main.go、当前 main 和 GitHub Release 为准。
 - v1.1.2 是正式发行版；SQLite v1.6.0 的核心事件模型和可靠性修复已进入当前 main。
-- 完整 Volume manifest、WAL checkpoint 受阻恢复、gzip 封存和真实现场吞吐仍是待完成项。
+- 完整 Volume manifest、WAL checkpoint 受阻恢复、gzip 封存和真实现场吞吐仍是待完成项；PR #3 只增加归档索引/文件注册表基础和 SQLite-only 归档的 fail-closed 保护，未完成完整 Volume bundle。
 - 桌面和 Linux Web 新记录使用 SQLite v1.6 UnifiedRecorder；CLI 的 -record 仍写入旧 Recorder / packets.sqlite3，统一记录器适配尚未完成。
 - 当前通讯记录是服务级事件，不是完整 OPC UA 原始 Chunk 或 PCAPNG。
 - .uacap、EVR1、opcua_* 专属原始报文表和故障自动抓包是设计目标，不得写成当前已实现。
@@ -1118,5 +1148,6 @@ RING/ERROR_AUTO 必须使用有界磁盘段环形缓冲，不能只依赖内存�
 
 | 版本 | 日期 | 修订内容 |
 |---|---|---|
+| v1.0.2 | 2026-12-06 | 对照 SQLite v1.6.0-r2.1 补充文件/归档一致性要求；明确 main 与 PR #3 开发分支差距，并记录 SQLite-only 归档 fail-closed 保护和禁止提前合并口径 |
 | v1.0.1 | 2026-12-06 | 补充 CLI -record 仍使用旧 Recorder / packets.sqlite3 的实现差距，并增加 Desktop / Web / CLI 统一记录器的实施与验收要求 |
 | v1.0.0 | 2026-12-06 | 首次建立 OPC UA AI Studio 完整产品与技术设计方案；核对 v1.1.2 正式 Release、main、现有功能、GUI、SQLite v1.6.0 实现差距和 OPC UA 专属 .uacap / 多 Chunk / PCAPNG / 故障捕获规范 |
