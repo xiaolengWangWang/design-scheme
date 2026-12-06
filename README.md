@@ -18,6 +18,15 @@
 | [SQLite 统一数据库设计报告](docs/database/SQLite统一数据库设计报告-v1.6.0-r2.1.md) | v1.6.0-r2.1 | 存储内核、数据表、索引、写入、原始文件一致性、分卷归档、恢复及压力验收 |
 | [工业调试软件日志与原始报文设计报告](docs/logging/工业调试软件日志与原始报文设计报告-v1.0.2.md) | v1.0.2 | 四软件独立日志分类、原始报文格式、TCP 抓包、异常响应和诊断包 |
 | [Modbus AI Studio 产品与技术设计方案](docs/modbus-ai-studio/product-design-v2.8.0.md) | v2.8.0 | 现有功能盘点、总体架构、SQLite v1.6.0 建设路线、平台差异和验收标准 |
+| [S7 AI Studio 产品与技术设计方案](docs/s7-ai-studio/product-design-v1.6.0.md) | 文档 v1.0.0 / 产品基线 v1.6.0 | S7 当前功能盘点、经典 S7 TCP、PLC 系列兼容边界、点位控制、GUI、专属 SQLite 证据模型、EVR1、PCAPNG、诊断和发版验收 |
+
+## S7 AI Studio 当前基线
+
+- 产品正式版本：v1.6.0（2026-12-05）。
+- 当前正式 Release 提供 Windows 10/11 x64 和 Windows 7 SP1 x64 包。
+- 当前已实现经典 S7 TCP 路线；PPI、OPC UA、S5 专用驱动和 Web 服务列为后续独立建设路线。
+- S7 专属原始报文表、EVR1/.s7raw、PCAPNG 索引和故障前后自动捕获，按 SQLite v1.6.0-r2.1 与日志报文 v1.0.2 规范继续实施。
+- 系列档案不等于实机认证；PLC 型号、固件、通信模块和访问权限必须逐项验证。
 
 ## 核心原则
 
@@ -32,8 +41,9 @@
 
 - 设计文档：已整理并提交。
 - 代码实施：待各软件仓库按规范实施。
-- 驱动兼容验证：待使用 `modernc.org/sqlite v1.60.1` 实测。
+- 驱动兼容验证：待使用 modernc.org/sqlite v1.60.1 在目标平台实测。
 - Windows / Linux 故障恢复与压力验收：待执行。
+- S7 v1.6.0：已有正式 Release；S7 专属 EVR1 / PCAPNG 证据体系仍需按设计方案实施和验收。
 
 ## 版本管理
 
