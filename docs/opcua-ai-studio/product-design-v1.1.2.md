@@ -148,7 +148,7 @@ v1.1.2 发行说明记录的验证范围包括：
 - Endpoint URL 不得携带用户名、密码、Query 或 Fragment。
 - None 策略必须配合 None 模式；非 None 策略必须配合 Sign 或 SignAndEncrypt。
 - 加密连接必须提供客户端证书、RSA 私钥和可信服务器证书。
-- 用户名认证需要密码；不能仅提供密码。
+- 密码不能脱离用户名单独填写；Username 认证时的密码由服务器验证，空密码不保证被接受。
 - 只有服务器实际公布且匹配用户选择的策略、模式和认证方式，才允许连接。
 - 证书不匹配时直接失败，不自动信任服务器新证书。
 
@@ -549,7 +549,7 @@ v1.1.2 正式版已经完成 SQLite v1.6.0 的重要基础部分：
 |---|---|---|
 | SQLite 驱动 | Windows / Linux 统一 modernc.org/sqlite v1.60.1 | 已实现 |
 | Schema 迁移 | schema_migrations，有序事务化迁移 | 已实现 |
-| 新事件模型 | sessions、events、event_payloads | 已实现 |
+| 桌面/Web 新事件模型 | sessions、events、event_payloads | 已实现 |
 | 卷身份 | volume_meta.volume_uid | 已实现 |
 | 严格表 | STRICT 表、外键 | 已实现 |
 | 全文搜索 | FTS5、维护触发器 | 已实现 |
@@ -582,7 +582,7 @@ events 记录服务级 TX/RX/SYS 事件，字段包括 RequestID、方向、状�
 
 当前新事件卷使用日分卷和约 50,000,000 字节 SQLite 主库页数上限。记录器采用单写、有界只读池、WAL、队列、批量事务和会话 UID。桌面读池默认最大 min(4, CPU) 个连接，Web 读池默认最大 min(8, CPU) 个连接。
 
-当前历史 packets.sqlite3 结构与 v1.6 统一事件结构不同。旧记录器保留旧格式读取/回归能力；新记录器为新事件创建独立事件卷，不在启动时把旧表原地改造成新结构。
+当前历史 packets.sqlite3 结构与 v1.6 统一事件结构不同。Windows 桌面和 Linux Web 的新采集记录使用 UnifiedRecorder 写入独立 events.sqlite3 日分卷；旧 packets.sqlite3 保持原样，不在启动时原地改表。另需注意，当前 CLI 的 -record 路径仍调用旧 Recorder.OpenDaily，记录格式与桌面/Web 的 UnifiedRecorder 不同；后续必须统一 CLI 记录格式或明确文档化，不能宣称 CLI 已写入统一 v1.6 事件卷。
 
 ### 7.3 v1.1.2 尚未完成的 SQLite 工作
 
