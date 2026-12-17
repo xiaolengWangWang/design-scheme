@@ -1,12 +1,12 @@
 # Modbus AI Studio 产品与技术设计方案
 
-> **文档版本：v2.8.9**
+> **文档版本：v2.8.10**
 > **产品基线：Modbus AI Studio v2.8.5（同步 main 依赖更新）**
 > **软件仓库：`xiaolengWangWang/modbus-ai-studio`**
 > **设计归档仓库：`xiaolengWangWang/design-scheme`**
-> **范围：产品定位、版本基线、协议与核心功能、核心功能流程图、GUI 菜单重构与界面优化、真实包架构与模块边界、SQLite v1.6.0 与 `.mbraw`/PCAPNG 证据体系、跨平台交付矩阵、安全更新机制与演进路线**
+> **范围：产品定位、版本基线、协议与核心功能、核心功能流程图、GUI 菜单重构与界面优化、点表与文件导入规范（P0/P1/P2）、真实包架构与模块边界、SQLite v1.6.0 与 `.mbraw`/PCAPNG 证据体系、跨平台交付矩阵、安全更新机制与演进路线**
 
-本文档统一定义 Modbus AI Studio 的产品边界、核心功能、端到端功能流程图、GUI 精简菜单与界面优化规范、真实代码分层与模块职责、SQLite v1.6.0 证据存储落地架构、跨平台交付形态差异及后续演进方向。
+本文档统一定义 Modbus AI Studio 的产品边界、核心功能、端到端功能流程图、GUI 精简菜单与界面优化规范、点表与文件导入分阶段设计、真实代码分层与模块职责、SQLite v1.6.0 证据存储落地架构、跨平台交付形态差异及后续演进方向。
 
 ---
 
@@ -172,6 +172,16 @@ flowchart TD
 4. **底部停靠区增强（`traffic.go`、`registerprobe_panel.go`、`probe_compare.go`）**：采集报文/控制报文/检测寄存器/故障日志标签增加实时异常或进度角标；报文区新增「锁定滚动」按钮与功能码/站号/异常组合筛选；检测寄存器面板直接集成「对比上次检测（Diff）」与右键多字节序预览。
 5. **SQLite v1.6.0 存储健康灯（`window.go`、`history.go`）**：右下角状态栏实时透出活动卷与写队列健康状态（正常 / 背压 / Capture Gap），点击直达存储与抓包管理弹窗。
 
+### 3.7 点表与文件导入优化规范（P0 / P1 / P2）
+
+针对现场导入 CSV、XLSX 与平台设备属性表时的编码乱码、跨寄存器重叠、异构表头及建表效率问题，按 P0 / P1 / P2 三阶段演进：
+
+| 阶段 | 重点能力 | 实现与交互规范 | 核心源码模块 |
+| :--- | :--- | :--- | :--- |
+| **P0：编码兼容、重叠预警与行号级错误报告** | • CSV 编码与分隔符自动兼容<br>• 多寄存器占用重叠预警<br>• 行号级错误明细与安全回滚 | • 检测 UTF-8 BOM / UTF-8 / `GB18030`（兼容 GBK）及 `,` / `;` / `\t` 分隔符，支持显式编码覆写重解析<br>• 按数据类型折算 16 位寄存器占用区间 `[start, start+span)`，重叠时输出 `WarningOverlap`（不阻断导入并标明冲突行号）<br>• 保留源行号 `SourceLine` 输出 `Error` / `Warning` / `Valid` 三类诊断，支持导出 `errors.csv`；取消或异常不破坏现有点表 | `internal/points/text.go`<br>`internal/points/points.go`<br>`internal/points/xlsx.go`<br>`internal/ui/importpreview.go`<br>`internal/ui/pointtable.go` |
+| **P1：表头别名映射与导入策略选择** | • 中英文/厂商表头多别名映射与缺列手动绑定<br>• 追加 / 覆盖 / 新建窗口三策略切换 | • 内置 `name`、`address`、`type`、`endian`、`scale`、`unit`、`access`、`min/max`、`enum` 多别名词典；缺列或歧义时支持预览页手动绑定列槽位，未填字段按规则补全并标注「默认推断」<br>• 提供「追加到当前窗口（`append`）」「按标识覆盖更新（`replace`）」「新建独立读取窗口（`new_window`）」三策略，内存快照校验通过后再原子应用 | `internal/points/points.go`<br>`internal/points/xlsx.go`<br>`internal/ui/importpreview.go`<br>`internal/ui/pointtable.go` |
+| **P2：检测结果一键转点表与模板导出** | • 寄存器探测结果一键转点表草稿<br>• 标准点表模板导出与 Web 端体验对齐 | • 支持勾选「全部可读」或「仅非零值」探测结果生成点表草稿（带来源备注与初始类型建议），直通导入预览或导出标准 CSV/XLSX 模板<br>• 桌面端与 Linux Web 端共享校验与预览规则，超大数据量分批解析并提示进度 | `internal/probe/report.go`<br>`internal/probe/result.go`<br>`internal/ui/registerprobe_panel.go`<br>`internal/ui/pointtable.go` |
+
 ---
 
 ## 4. 总体技术架构与模块边界
@@ -195,9 +205,9 @@ flowchart TB
     end
 
     subgraph L3[统一业务与诊断层 internal/]
-        B1[internal/points<br/>点表校验与工程值]
+        B1[internal/points<br/>编码兼容/别名映射/占用校验]
         B2[internal/control<br/>写入与 0/200/1000ms 回读]
-        B3[internal/probe<br/>寄存器检测与报告]
+        B3[internal/probe<br/>寄存器检测/Diff/转点表]
         B4[internal/diagnose & trend<br/>规则诊断与趋势导出]
         B5[internal/ai & simulator<br/>只读 AI 证据与模拟器]
         B6[internal/devicecapture<br/>设备抓包会话协调]
@@ -229,9 +239,9 @@ flowchart TB
 | `internal/modbus` | 协议帧、功能码、地址与数据类型/字节序解析 | 纯 Go 实现，不依赖 GUI |
 | `internal/transport` | TCP、串口传输字节与超时管理 | 不维护 UI 状态 |
 | `internal/detect` / `internal/slavescan` | 协议识别、从站地址与串口参数扫描 | 结果结构化；与寄存器检测互斥调度 |
-| `internal/points` | CSV/XLSX/属性表导入校验与工程值换算 | 导入失败不破坏现有点表与读取窗口 |
+| `internal/points` | CSV/XLSX/属性表导入、编码/分隔符识别、别名映射、多寄存器重叠校验与导入策略转换 | 导入失败或取消不破坏现有点表与读取窗口 |
 | `internal/control` | 写入预览、回读采样与控制组判定 | 禁止写超时自动重放，绑定连接代次 |
-| `internal/probe` | 寄存器检测核心、结果比对与报告导出 | 桌面、Web 与 CLI 共用同一实现 |
+| `internal/probe` | 寄存器检测核心、结果比对、转点表草稿与报告导出 | 桌面、Web 与 CLI 共用同一实现 |
 | `internal/appstore` | 工作区元数据与本地应用配置持久化 | 与通信报文库物理分离 |
 | `internal/recorder/v16` | SQLite v1.6.0 Schema、单写/有界只读池、异步队列与原子切卷发布 | 独立 schema，不原地改造旧 `packets.db` |
 | `internal/recorder` | EVR1/PCAPNG 证据管道、故障前后窗口、Capture Gap、跨卷检索、封存归档与脱敏诊断包 | 先同步原始段再提交索引；失败批次保留不静默重放 |
@@ -242,7 +252,7 @@ flowchart TB
 
 ## 5. SQLite v1.6.0 与原始证据衔接
 
-通用建表 DDL、EVR1 封装（72 字节文件头 / 88 字节记录头 / 12 字节尾部）、PCAPNG 独立登记与崩溃对账协议以《[SQLite 统一数据库设计报告 v1.6.0-r2.1](../database/SQLite统一数据库设计报告-v1.6.0-r2.1.md)》及《[工业调试软件日志与原始报文设计报告 v1.0.2](../logging/工业调试软件日志与原始报文设计报告-v1.0.2.md)》为权威依据。
+通用建表 DDL、EVR1 封装（72 字节文件头 / 88 字节记录头 / 12 字节尾部）、PCAPNG 独立登记与崩溃对账协议以《[SQLite 统一数据库设计报告 v1.6.0-r2.1](../database/SQLite统一数据库设计报告-v1.6.0-r2.1.md)》及《[工业调试软件日志与原始报文设计报告 v1.0.2](../logging/工业调试软件日志与原始报文设计报告-v1.0.2.md)》为权威依据。本节说明 Modbus 专属格式与代码模块映射。
 
 ### 5.1 证据落盘与恢复流程图
 
@@ -310,9 +320,9 @@ flowchart LR
 
 | 阶段 | 重点建设内容 |
 | :--- | :--- |
-| **P0（v2.8.6）：GUI 精简与证据能力透出** | 落地 5 菜单精简分类（文件/调试/记录/视图/帮助）、底部标签异常角标、报文锁定滚动、写入弹窗低分辨率防遮挡与失败旧值斜体区分；透出右下角 SQLite 存储健康灯、数据库状态面板、跨卷联合历史检索与控制组回放；补齐 macOS Keychain 凭据持久化 |
-| **P1（v2.9.0）：现场盲测与双轨抓包联动** | 落地读取窗口「基线快照对比」与 16 位逐位变化高亮、右侧解析区一键回填字节序、底部检测面板集成 Diff；建立 `.mbraw` 应用帧与 PCAPNG 网络抓包双轨联动时间线；扩展跨窗口/SQLite 历史趋势对比 |
-| **P2：标准化点检与 AI 增强** | 落地只读约束下的标准化现场点检清单（Checklist 模式）；支持协议诊断模板、多轮证据差异对比与报告版本化；按需评估 Linux Web 端实时趋势与只读 AI 诊断 |
+| **P0（v2.8.6）：GUI 精简与证据能力透出** | 落地 5 菜单精简分类（文件/调试/记录/视图/帮助）、底部标签异常角标、报文锁定滚动、写入弹窗低分辨率防遮挡与失败旧值斜体区分；落地「点表导入 P0」编码/分隔符自动兼容、多寄存器重叠预警与行号级错误报告；透出 SQLite 存储健康灯、跨卷联合历史检索与控制组回放；补齐 macOS Keychain 凭据持久化 |
+| **P1（v2.9.0）：现场盲测与双轨抓包联动** | 落地读取窗口「基线快照对比」与 16 位逐位变化高亮、右侧解析区一键回填字节序、底部检测面板集成 Diff；落地「点表导入 P1/P2」表头别名映射、追加/覆盖/新建窗口策略及检测结果一键转点表；建立 `.mbraw` 应用帧与 PCAPNG 网络抓包双轨联动时间线 |
+| **P2：标准化点检与 AI 增强** | 落地只读约束下的标准化现场点检清单（Checklist 模式）；扩展多窗口/历史趋势对比、协议诊断模板、多轮证据差异对比与报告版本化；按需评估 Linux Web 端实时趋势与只读 AI 诊断 |
 
 ---
 
@@ -330,6 +340,7 @@ flowchart LR
 
 | 文档版本 | 产品基线 | 日期 | 修订内容 |
 | :--- | :--- | :--- | :--- |
+| v2.8.10 | v2.8.5 + main | 2026-12-17 | 新增 3.7 节「点表与文件导入优化规范（P0/P1/P2）」（编码/分隔符自动兼容、多寄存器占用重叠预警、行号级错误报告、表头别名映射、追加/覆盖/新建窗口策略及检测结果一键转点表），并同步第 4 节与第 8 节路线 |
 | v2.8.9 | v2.8.5 + main | 2026-12-16 | 新增 3.6 节 GUI 精简 5 菜单分类方案（文件/调试/记录/视图/帮助）与主工作区五大优化要点（连接质量徽章、基线快照高亮、一屏多译字节序、底部锁屏与检测 Diff、SQLite 健康灯），并细化 v2.8.6 / v2.9.0 演进路线 |
 | v2.8.8 | v2.8.5 + main | 2026-12-16 | 新增 5 张 Mermaid 核心功能与架构流程图（总体连接调度、寄存器检测与多窗轮询、安全写入与 0/200/1000ms 回读验证、五层包架构、SQLite v1.6.0 & EVR1 证据落盘恢复），替换原纯文本架构树 |
 | v2.8.7 | v2.8.5 + main | 2026-12-16 | 对照 `modbus-ai-studio` 真实源码补全 `internal/` 与 `cmd/` 全量包边界及 `recorder` 完整证据模块映射，同步 v2.8.5 发行资产与七档视口适配细节 |
