@@ -1,12 +1,12 @@
 # Modbus AI Studio 产品与技术设计方案
 
-> **文档版本：v2.8.10**
+> **文档版本：v2.8.11**
 > **产品基线：Modbus AI Studio v2.8.5（同步 main 依赖更新）**
 > **软件仓库：`xiaolengWangWang/modbus-ai-studio`**
 > **设计归档仓库：`xiaolengWangWang/design-scheme`**
-> **范围：产品定位、版本基线、协议与核心功能、核心功能流程图、GUI 菜单重构与界面优化、点表与文件导入规范（P0/P1/P2）、真实包架构与模块边界、SQLite v1.6.0 与 `.mbraw`/PCAPNG 证据体系、跨平台交付矩阵、安全更新机制与演进路线**
+> **范围：产品定位、版本基线、协议与核心功能、核心功能流程图、GUI 菜单重构与界面优化、点表与文件导入规范（P0/P1/P2）、诊断联动工作台（变化高亮/快照对比/规则预判/AI 上下文打包/布局预设）、真实包架构与模块边界、SQLite v1.6.0 与 `.mbraw`/PCAPNG 证据体系、跨平台交付矩阵、安全更新机制与演进路线**
 
-本文档统一定义 Modbus AI Studio 的产品边界、核心功能、端到端功能流程图、GUI 精简菜单与界面优化规范、点表与文件导入分阶段设计、真实代码分层与模块职责、SQLite v1.6.0 证据存储落地架构、跨平台交付形态差异及后续演进方向。
+本文档统一定义 Modbus AI Studio 的产品边界、核心功能、端到端功能流程图、GUI 精简菜单与界面优化规范、点表与文件导入分阶段设计、诊断联动工作台规范、真实代码分层与模块职责、SQLite v1.6.0 证据存储落地架构、跨平台交付形态差异及后续演进方向。
 
 ---
 
@@ -182,6 +182,60 @@ flowchart TD
 | **P1：表头别名映射与导入策略选择** | • 中英文/厂商表头多别名映射与缺列手动绑定<br>• 追加 / 覆盖 / 新建窗口三策略切换 | • 内置 `name`、`address`、`type`、`endian`、`scale`、`unit`、`access`、`min/max`、`enum` 多别名词典；缺列或歧义时支持预览页手动绑定列槽位，未填字段按规则补全并标注「默认推断」<br>• 提供「追加到当前窗口（`append`）」「按标识覆盖更新（`replace`）」「新建独立读取窗口（`new_window`）」三策略，内存快照校验通过后再原子应用 | `internal/points/points.go`<br>`internal/points/xlsx.go`<br>`internal/ui/importpreview.go`<br>`internal/ui/pointtable.go` |
 | **P2：检测结果一键转点表与模板导出** | • 寄存器探测结果一键转点表草稿<br>• 标准点表模板导出与 Web 端体验对齐 | • 支持勾选「全部可读」或「仅非零值」探测结果生成点表草稿（带来源备注与初始类型建议），直通导入预览或导出标准 CSV/XLSX 模板<br>• 桌面端与 Linux Web 端共享校验与预览规则，超大数据量分批解析并提示进度 | `internal/probe/report.go`<br>`internal/probe/result.go`<br>`internal/ui/registerprobe_panel.go`<br>`internal/ui/pointtable.go` |
 
+### 3.8 诊断联动工作台设计（变化高亮、快照对比、规则预判与布局预设）
+
+以「**寄存器变化/异常事件**」为线索，在不推翻现有 MDI 读取窗口与底部停靠栏架构的前提下，打通「盯盘发现跳变 → 基准快照核对 → 本地规则秒判与报文钻取 → 带上下文送 AI 分析」的完整排障闭环。
+
+#### 3.8.1 模块拆分与分层边界
+
+延续「纯 Go 核心引擎 + 薄 Fyne UI 适配层」架构，所有状态追踪、快照对比、规则引擎与上下文打包均不依赖 Fyne：
+
+| 模块路径 | 层级 | 核心职责 | 依赖约束 |
+| :--- | :--- | :--- | :--- |
+| `internal/diag/change.go` | 纯 Go 引擎 | 实时值变化追踪、涨跌/翻转/异常判定、高亮衰减状态计算、近期变更环形缓冲 | 仅依赖标准库 + `internal/modbus` |
+| `internal/diag/snapshot.go` | 纯 Go 引擎 | 点位快照抓取、基准快照管理、双快照/实时差异对比（仅看变化、工程值/Hex 切换）与 UTF-8 BOM CSV 导出 | 依赖 `internal/points` |
+| `internal/diag/rules.go` | 纯 Go 引擎 | 确定性故障预判规则（异常码 01–04、超时/CRC、FLOAT32 四字节序试算对比、倍率/量程越界、突降归零） | 依赖 `internal/modbus` + `internal/points` |
+| `internal/diag/bundle.go` | 纯 Go 引擎 | 打包目标点位元数据、近期跳变、命中规则及 SQLite 前后 ±5 帧原始报文，供只读 AI 分析复用 | 依赖 `internal/diag/rules` + 报文查询接口 |
+| `internal/ui/change_highlight.go` | Fyne 适配层 | `readWindow` 单元格高亮着色、共享节流定时器驱动褪色、右键「定位报文并诊断」菜单 | 依赖 `internal/diag` |
+| `internal/ui/snapshot_panel.go` | Fyne 面板 | 底部停靠栏「快照对比」非模态标签页（拍快照、设基准、Diff 表、过滤与 CSV 导出） | 依赖 `internal/diag` |
+| `internal/ui/diag_panel.go` | Fyne 面板 | 底部停靠栏「诊断台」非模态标签页（规则预判卡片、±5 帧报文预览、「发送给 AI 深度分析」按钮） | 依赖 `internal/diag` + 现有 `openAIFrom` |
+| `internal/ui/layout_presets.go` | Fyne 布局 | 顶部三套布局预设切换（巡检 / 排障 / 对比）、分栏比例记忆与高频快捷键注册 | 依赖 `Workspace` |
+
+#### 3.8.2 核心数据模型
+
+- **变化追踪（`CellHighlightState`）**：按 `PointKey{SlaveID, Area, Offset, Name}` 索引，记录变化方向（`ChangeUp` / `ChangeDown` / `ChangeToggle` / `ChangeError`）、`ChangedAt`、线性衰减强度 `Intensity (1.0 → 0.0)`、变化前后原始寄存器与工程值，以及关联 SQLite 报文主键 `PacketID`。
+- **快照与差异（`PointSnapshot` / `SnapshotDiffRow`）**：抓取某一时刻不可变点位快照（区分 `manual` / `auto_before_write` / `auto_on_fault` 来源），输出 `unchanged` / `modified` / `added` / `removed` / `faulted` 差异行及变化量描述（如 `+2.5 ℃`、`0 -> 1`）。
+- **规则预判与上下文包（`RuleFinding` / `DiagnosticBundle`）**：本地规则先输出确定性结论（`RuleID`、`Severity`、`Title`、`Evidence`、`Suggestion`），并将点位元数据、最近 3–5 次跳变与 `PacketID` 前后 ±5 帧精简报文帧打包，免去人工复制粘贴。
+
+#### 3.8.3 GUI 交互布局、联动闭环与快捷键
+
+1. **三套工作区预设布局（顶部工具栏一键切换）**：
+
+| 预设模式 | 快捷键 | 上方 MDI 读取窗口 | 下方停靠栏（`detailsSplit`） | 典型场景 |
+| :--- | :--- | :--- | :--- | :--- |
+| **巡检模式（`inspect`）** | `Ctrl/Cmd+1` | 占 100%，开启单元格 3 秒变化高亮 | 折叠隐藏（异常时标签显示角标） | 日常盯盘、大点表全屏看数 |
+| **排障模式（`troubleshoot`）** | `Ctrl/Cmd+2` | 占 55%，保留当前读取窗口与高亮 | 占 45%，展开并切至「诊断台 / 通信报文」 | 数值突变、频繁超时、异常码排查 |
+| **对比模式（`compare`）** | `Ctrl/Cmd+3` | 占 45%，可继续轮询或执行写入 | 占 55%，展开并切至「快照对比」 | 改参数前后、启停泵阀前后核对变化 |
+
+2. **单元格高亮视觉规范**：上升浅绿、下降浅橙、布尔翻转浅蓝、读取异常/解码失败浅红常驻（直至恢复正常）；默认 **3 秒**线性褪回透明（可设 `1.5s / 3s / 5s / 手动清除`）；浅色主题最大 28% Alpha、深色主题最大 35% Alpha，保障高对比可读性。
+3. **三步排障联动闭环**：读取窗口发现单元格高亮或异常 → 右键「定位报文并诊断」（自动切入排障模式，底部「诊断台」秒出本地规则预判与 ±5 帧 Hex）→ 若需深入分析则一键将 `DiagnosticBundle` 送入现有 `openAIFrom(...)`（依然保持只读且发送前预览确认）。
+4. **高频快捷键**：`Space`（非输入焦点时暂停/恢复全部轮询）、`Ctrl/Cmd+Shift+S`（快速拍快照）、`Ctrl/Cmd+K`（快速定位点位/窗口）、`Ctrl/Cmd+1/2/3`（切换布局预设）、`Ctrl/Cmd+Shift+C`（清除当前所有高亮）。
+
+#### 3.8.4 高频轮询性能与节流约束
+
+- **250 ms 合并批刷**：轮询线程仅更新受锁保护的纯 Go `ChangeTracker` 并标记脏位，不直接触发单格 `uiDo` 重绘；由单一共享 `250 ms` 节拍器批量刷新可见区域，将 Fyne 重绘硬限制在 **≤ 4 FPS**。
+- **零额外 goroutine 衰减**：禁止按单元格创建定时器；同一 `250 ms` 节拍器遍历活跃高亮集合计算 `Intensity`，归零即删，集合为空时自动休眠（空闲 CPU 占用为 0）。
+- **有界内存上限**：近期变更环形缓冲上限 **500 条**；快照上限 **20 份**（基准快照支持置顶锁定不被淘汰）；「快照对比」标签页不可见时暂停实时 Diff 重算。
+- **SQLite 按需懒查与线程安全**：轮询热路径仅传递 `PacketID`；仅在用户触发诊断时于后台 goroutine 查前后 ±5 帧再经 `uiDo` 回写；所有 Fyne UI 单元测试严格遵守 `locked(...)` 线程边界。
+
+#### 3.8.5 分期实施规范（P0 / P1 / P2）
+
+| 阶段 | 核心交付物 | 关键实现与测试要点 |
+| :--- | :--- | :--- |
+| **P0：变化高亮 + 快照对比底座** | `internal/diag/{change,snapshot}.go` 及单测；`internal/ui/snapshot_panel.go`、`change_highlight.go` | 50 ms 轮询下主线程重绘 ≤ 4 Hz；单测覆盖涨跌/翻转/异常判定、3 秒衰减归零、双快照与「仅看变化」Diff、UTF-8 BOM CSV 导出 |
+| **P1：规则预判 + 报文联动 + AI 上下文打包** | `internal/diag/{rules,bundle}.go` 及单测；`internal/ui/diag_panel.go` | 内置 ≥ 6 条高频确定性规则（异常码 01–04、超时、CRC 错、FLOAT32 四字节序试算对比、量程越界、突降归零）；点击诊断自动打包元数据与 ±5 帧报文接入 `openAIFrom` |
+| **P2：布局预设 + 写前自动快照 + 快捷定位** | `internal/ui/layout_presets.go`；写前自动快照与 `Ctrl/Cmd+K` 快速定位 | 窄窗/麒麟紧凑模式下复用 `wrappingScrollLayout` 不裁切按钮；写前自动快照受 20 份上限管控且不阻塞写入响应 |
+
 ---
 
 ## 4. 总体技术架构与模块边界
@@ -198,7 +252,7 @@ flowchart TB
     end
 
     subgraph L2[交互与运维层 internal/]
-        U1[internal/ui<br/>桌面工作台/底部检测页/柔色主题]
+        U1[internal/ui<br/>桌面工作台/底部检测与诊断页/布局预设]
         U2[internal/web<br/>七档小屏前端/防过期序号]
         U3[internal/update<br/>校验/安装锁/回滚]
         U4[internal/edition & eta<br/>版本形态/耗时预估]
@@ -208,7 +262,7 @@ flowchart TB
         B1[internal/points<br/>编码兼容/别名映射/占用校验]
         B2[internal/control<br/>写入与 0/200/1000ms 回读]
         B3[internal/probe<br/>寄存器检测/Diff/转点表]
-        B4[internal/diagnose & trend<br/>规则诊断与趋势导出]
+        B4[internal/diagnose & diag & trend<br/>规则预判/变化快照/AI 打包与趋势]
         B5[internal/ai & simulator<br/>只读 AI 证据与模拟器]
         B6[internal/devicecapture<br/>设备抓包会话协调]
     end
@@ -242,6 +296,7 @@ flowchart TB
 | `internal/points` | CSV/XLSX/属性表导入、编码/分隔符识别、别名映射、多寄存器重叠校验与导入策略转换 | 导入失败或取消不破坏现有点表与读取窗口 |
 | `internal/control` | 写入预览、回读采样与控制组判定 | 禁止写超时自动重放，绑定连接代次 |
 | `internal/probe` | 寄存器检测核心、结果比对、转点表草稿与报告导出 | 桌面、Web 与 CLI 共用同一实现 |
+| `internal/diag` | 实时变化追踪、快照与 Diff 对比、确定性规则预判与 AI 上下文打包 | 纯 Go 实现，不依赖 GUI；有界缓冲，不阻塞轮询热路径 |
 | `internal/appstore` | 工作区元数据与本地应用配置持久化 | 与通信报文库物理分离 |
 | `internal/recorder/v16` | SQLite v1.6.0 Schema、单写/有界只读池、异步队列与原子切卷发布 | 独立 schema，不原地改造旧 `packets.db` |
 | `internal/recorder` | EVR1/PCAPNG 证据管道、故障前后窗口、Capture Gap、跨卷检索、封存归档与脱敏诊断包 | 先同步原始段再提交索引；失败批次保留不静默重放 |
@@ -320,9 +375,9 @@ flowchart LR
 
 | 阶段 | 重点建设内容 |
 | :--- | :--- |
-| **P0（v2.8.6）：GUI 精简与证据能力透出** | 落地 5 菜单精简分类（文件/调试/记录/视图/帮助）、底部标签异常角标、报文锁定滚动、写入弹窗低分辨率防遮挡与失败旧值斜体区分；落地「点表导入 P0」编码/分隔符自动兼容、多寄存器重叠预警与行号级错误报告；透出 SQLite 存储健康灯、跨卷联合历史检索与控制组回放；补齐 macOS Keychain 凭据持久化 |
-| **P1（v2.9.0）：现场盲测与双轨抓包联动** | 落地读取窗口「基线快照对比」与 16 位逐位变化高亮、右侧解析区一键回填字节序、底部检测面板集成 Diff；落地「点表导入 P1/P2」表头别名映射、追加/覆盖/新建窗口策略及检测结果一键转点表；建立 `.mbraw` 应用帧与 PCAPNG 网络抓包双轨联动时间线 |
-| **P2：标准化点检与 AI 增强** | 落地只读约束下的标准化现场点检清单（Checklist 模式）；扩展多窗口/历史趋势对比、协议诊断模板、多轮证据差异对比与报告版本化；按需评估 Linux Web 端实时趋势与只读 AI 诊断 |
+| **P0（v2.8.6）：GUI 精简、点表导入与诊断底座** | 落地 5 菜单精简分类（文件/调试/记录/视图/帮助）、底部标签异常角标、报文锁定滚动、写入弹窗低分辨率防遮挡与失败旧值斜体区分；落地「点表导入 P0」编码/分隔符自动兼容、多寄存器重叠预警与行号级错误报告；落地「诊断联动工作台 P0」单元格 3 秒变化高亮（250ms 批刷节流）与底部「快照对比」Diff 面板；透出 SQLite 存储健康灯、跨卷联合历史检索与控制组回放；补齐 macOS Keychain 凭据持久化 |
+| **P1（v2.9.0）：规则预判联动、点表进阶与双轨抓包** | 落地「诊断联动工作台 P1」本地确定性规则预判（异常码/超时/CRC/四字节序试算/量程越界）、SQLite 前后 ±5 帧报文钻取与 `DiagnosticBundle` 自动打包接入只读 AI；落地「点表导入 P1/P2」表头别名映射、追加/覆盖/新建窗口策略及检测结果一键转点表；建立 `.mbraw` 应用帧与 PCAPNG 网络抓包双轨联动时间线 |
+| **P2：布局预设、标准化点检与 AI 增强** | 落地「诊断联动工作台 P2」巡检/排障/对比三套布局预设、写前自动快照与 `Ctrl/Cmd+K` 快捷定位；落地只读约束下的标准化现场点检清单（Checklist 模式）；扩展多窗口/历史趋势对比、协议诊断模板、多轮证据差异对比与报告版本化；按需评估 Linux Web 端实时趋势与只读 AI 诊断 |
 
 ---
 
@@ -340,6 +395,7 @@ flowchart LR
 
 | 文档版本 | 产品基线 | 日期 | 修订内容 |
 | :--- | :--- | :--- | :--- |
+| v2.8.11 | v2.8.5 + main | 2026-12-17 | 新增 3.8 节「诊断联动工作台设计（变化高亮、快照对比、规则预判与布局预设）」（纯 Go `internal/diag` 模块拆分、核心数据模型、三套工作区预设布局、250ms 批刷节流约束及 P0/P1/P2 实施规范），并同步第 4 节架构与第 8 节演进路线 |
 | v2.8.10 | v2.8.5 + main | 2026-12-17 | 新增 3.7 节「点表与文件导入优化规范（P0/P1/P2）」（编码/分隔符自动兼容、多寄存器占用重叠预警、行号级错误报告、表头别名映射、追加/覆盖/新建窗口策略及检测结果一键转点表），并同步第 4 节与第 8 节路线 |
 | v2.8.9 | v2.8.5 + main | 2026-12-16 | 新增 3.6 节 GUI 精简 5 菜单分类方案（文件/调试/记录/视图/帮助）与主工作区五大优化要点（连接质量徽章、基线快照高亮、一屏多译字节序、底部锁屏与检测 Diff、SQLite 健康灯），并细化 v2.8.6 / v2.9.0 演进路线 |
 | v2.8.8 | v2.8.5 + main | 2026-12-16 | 新增 5 张 Mermaid 核心功能与架构流程图（总体连接调度、寄存器检测与多窗轮询、安全写入与 0/200/1000ms 回读验证、五层包架构、SQLite v1.6.0 & EVR1 证据落盘恢复），替换原纯文本架构树 |
