@@ -1,11 +1,11 @@
 # CommBox / VirtualCOM 产品与技术设计方案
 
-> **文档版本：v1.1.0**
+> **文档版本：v1.2.0**
 > **产品基线：CommBox v1.1.2 · VirtualCOM v0.2.3（含 main `v1.1.3` 候选更新安全补强）**
 > **基线提交：`1198d80665a02e0f6d8743f6b4797ba7161e7272`（v1.1.2 正式版）**
 > **软件仓库：`xiaolengWangWang/serial-tool`（VirtualCOM 独立仓库：`xiaolengWangWang/virtualcom`）**
 > **设计归档仓库：`xiaolengWangWang/design-scheme`**
-> **范围：产品定位、版本基线、多协议会话与 VirtualCOM 联动、真实包架构与模块边界、SQLite v1.6.0 与 `.seraw` 证据衔接、跨平台交付、安全更新与演进路线**
+> **范围：产品定位、版本基线、多协议会话与 VirtualCOM 联动、诊断联动工作台（多会话快照/帧 Diff、粘包/CRC/桥接规则、Sidecar v2 证据联动）、真实包架构与模块边界、SQLite v1.6.0 与 `.seraw` 证据衔接、跨平台交付、安全更新与演进路线**
 
 本文档统一定义 CommBox（含内置 VirtualCOM 虚拟串口联动模块）的产品功能边界、真实代码架构、SQLite v1.6.0 存储与 Sidecar v2 恢复机制、跨平台交付形态、安全更新机制及演进路线。
 
@@ -68,6 +68,47 @@ CommBox 面向工业现场工程师、嵌入式开发者与联调人员，定位
 - **实时统计与规则分析（`core/stats.go`、`core/analysis.go`、`core/database_analysis.go`）**：统计累计收发字节、帧数、实时速率（B/s）与错误计数；本地规则识别粘包/断帧、常见 Modbus RTU/TCP 帧结构、校验异常、高频重连与超时，并支持对历史 SQLite 卷进行离线异常分布分析。
 - **只读 AI 诊断助手（`core/aiattachment/`、`core/secret*.go`）**：兼容 DeepSeek / OpenAI Chat Completions 协议，支持流式（SSE）输出、中断取消、PDF/文档附件上下文与 Markdown 渲染；基于用户显式授权的冻结快照分析，不具备设备发送权限。
 
+### 3.4 诊断联动工作台（多会话快照/帧 Diff、规则预判与 Sidecar v2 联动）
+
+对齐 `modbus-ai-studio v2.8.12` 的「纯 Go 核心 + 单视图联动 + 250 ms 节流」设计理念，在保留串口/TCP/UDP/HTTP 原始字节零篡改的前提下，为 CommBox 建立面向多会话与 `epoch` 隔离的诊断联动工作台：
+
+#### 3.4.1 模块拆分与分层边界
+
+| 模块路径 | 层级 | 核心职责 | 对齐现有模块 |
+| :--- | :--- | :--- | :--- |
+| `core/diag_snapshot.go` | 纯 Go 核心 | 多会话快照与帧窗口对比（`session_uid` + `epoch` 维度、字节级对齐 Diff、HEX/ASCII/UTF-8 视图切换与 CSV/JSON 导出） | 复用 `core/engine.go`、`core/stats.go` |
+| `core/diag_rules.go` | 纯 Go 核心 | 确定性链路与帧规则预判（粘包/断帧、Modbus RTU/TCP 校验、高频重连震荡、桥接回环、HTTP 响应异常） | 扩展 `core/analysis.go`、`core/database_analysis.go` |
+| `core/diag_sidecar_link.go` | 纯 Go 核心 | 关联 `events` / `event_payloads` 与 Sidecar v2 失败批次证据（核验 `SHA-256`、标注 `outcome_unknown` 与 Lease 状态） | 衔接 `core/engine_store_v16.go`、`core/recovery_v16.go` |
+| `core/diag_bundle.go` | 纯 Go 核心 | 组装脱敏 AI 诊断包（默认剔除原始载荷、目标 IP/端口、串口路径、本机路径与凭据，支持显式勾选与预览确认） | 复用 `core/http_redact.go`、`core/aiattachment/` |
+| `apps/*/diag_workbench*` | 端侧适配 | 各端共享同一诊断面板状态机（顶部固定会话/epoch 徽章 + `规则预判` / `帧与快照对比` / `证据与 AI 包` 三段子视图） | 遵循 `apps/windows`、`apps/macos`、`apps/linux` 线程边界 |
+
+#### 3.4.2 多会话快照与帧差异模型
+
+- **会话作用域键（`SessionScopeKey`）**：由 `SessionUID`、`Epoch`、`Transport`（`serial` / `tcp_client` / `tcp_server` / `udp` / `http` / `virtualcom`）组成；跨重连或跨桥接对端对比时显式标注 `epoch` 跃迁，防止旧连接残留帧混入新会话。
+- **双粒度对比**：
+  - **状态快照**：冻结收发计数、速率、错误数、流控状态与最近断帧窗口，支持「拍快照」「设为基准」（置顶锁定，上限 20 份）。
+  - **帧窗口 Diff**：对选中 TX/RX 帧序列做字节级对齐，输出 `unchanged` / `modified` / `added` / `removed` / `framing_split`；视图切换仅改渲染，不改写原始字节。
+
+#### 3.4.3 确定性规则引擎与 Sidecar v2 联动
+
+| 规则 ID | 触发条件 | 诊断结论与安全约束 |
+| :--- | :--- | :--- |
+| `COMM_FRAME_GAP_SPLIT` | 字节到达间隔抖动或单帧长度异常触发断帧 | 核对 Frame Gap 阈值、波特率/流控与对端节拍，区分真断帧与粘包 |
+| `COMM_CRC_MISMATCH` | 识别为 Modbus RTU/TCP 帧但校验失败 | 排查 RS-485 终端电阻/接地、VirtualCOM/PTY 透传截断或波特率偏差 |
+| `COMM_BRIDGE_LOOP` | 会话桥接（如 TCP ↔ 串口）出现短窗口同载荷回流 | 提示检查自动应答匹配规则与双向转发环路，防止总线风暴 |
+| `COMM_RECONNECT_STORM` | 短时间内高频 `DISCONNECTED` / `RECONNECTED` | 回指原 `session_uid` 与 `epoch` 递增序列，排查线缆或远端踢线 |
+| `COMM_SIDECAR_UNCOMMITTED` | 存在未确认或 `outcome_unknown` 的 Sidecar v2 批次 | **禁止静默重放**，先核对 `SHA-256` 与存储 Lease 再走幂等恢复 |
+
+- **Sidecar v2 只读挂载与脱敏导出**：读取 Sidecar v2 失败批次清单（单文件上限 256 MiB）时仅做元数据与 `SHA-256` 核验，确认安全前不释放存储 Lease；诊断包导出沿用 `diagnostics_v16.go`（硬链接优先、回退 `O_EXCL` 独占复制、失败清理半成品），默认脱敏原始载荷、数据库实体、IP/端口/主机名、串口路径与凭据。
+
+#### 3.4.4 交互布局、节流与 P0/P1/P2 路线
+
+- **单视图三段切换**：会话详情区保留单一「诊断联动」视图（`规则预判` / `帧与快照对比` / `证据与 AI 包`），顶部固定展示 `session_uid`、`epoch` 与 `50 MiB` 卷健康状态；高吞吐下沿用有界环形缓冲与 `250 ms` 合并批刷，不阻塞 `4096` 写队列；Portable 模式下导出隔离于 `data/` 之外的显式目录。
+- **分期计划**：
+  - **P0（快照与帧 Diff 底座）**：`core/diag_snapshot.go` + 单测，支持基准置顶、UTF-8 BOM CSV 导出与 `epoch` 隔离。
+  - **P1（规则预判 + Sidecar v2 联动 + AI 包）**：`core/diag_rules.go`、`core/diag_sidecar_link.go`、`core/diag_bundle.go` + 单测，打通失败批次 `SHA-256` 核验与脱敏预览。
+  - **P2（三端面板接入与桥接前快照）**：接入 Windows / macOS 诊断视图与 Linux CLI JSON 输出，补充桥接启停前自动快照。
+
 ---
 
 ## 4. 总体技术架构与模块边界
@@ -78,9 +119,9 @@ CommBox 面向工业现场工程师、嵌入式开发者与联调人员，定位
 CommBox / VirtualCOM
 │
 ├── 平台应用入口（apps/）
-│   ├── apps/windows       Windows 原生桌面 GUI（内嵌使用手册、DPI 缩放与 VirtualCOM 管理）
-│   ├── apps/macos         macOS 原生 Cocoa GUI（Go + AppKit 桥接、流式 AI 面板、PTY 虚拟串口）
-│   ├── apps/linux         Linux CLI 与轻量交互入口（AMD64 / ARM64）
+│   ├── apps/windows       Windows 原生桌面 GUI（内嵌使用手册、DPI 缩放、VirtualCOM 管理与诊断联动视图）
+│   ├── apps/macos         macOS 原生 Cocoa GUI（Go + AppKit 桥接、流式 AI 面板、PTY 虚拟串口与诊断联动视图）
+│   ├── apps/linux         Linux CLI 与轻量交互入口（AMD64 / ARM64，支持 JSON 诊断输出）
 │   ├── apps/android       移动端预留适配层
 │   └── apps/harmony       鸿蒙端预留适配层
 │
@@ -91,6 +132,7 @@ CommBox / VirtualCOM
 │   ├── http_request.go / http_redact.go / curl.go      HTTP(S) 请求执行、cURL 转换与脱敏
 │   ├── targeted_send.go / favorites.go / toolbox.go    定向发送/桥接、收藏夹与辅助工具
 │   ├── stats.go / analysis.go / database_analysis.go / aiattachment/   统计、规则分析与 AI 附件
+│   ├── diag_snapshot.go / diag_rules.go / diag_sidecar_link.go / diag_bundle.go   多会话快照/帧 Diff、规则预判、Sidecar v2 联动与脱敏包
 │   └── update*.go / secret*.go / safe_file.go          安全更新回滚、凭据加密与安全原子文件操作
 │
 └── SQLite v1.6.0 存储内核（core/*_v16.go & core/recorder/）
@@ -105,6 +147,7 @@ CommBox / VirtualCOM
 | 模块 | 职责说明 | 架构约束 |
 | :--- | :--- | :--- |
 | `core/engine.go` / `connections.go` | 多会话调度、连接代次隔离与主被动断开收敛 | 纯 Go 实现，不依赖任何平台 GUI 库 |
+| `core/diag_*.go` | 多会话快照/帧 Diff、粘包/CRC/桥接规则、Sidecar v2 联动与脱敏 AI 包 | 纯 Go 实现，不改写原始字节；未确认安全前不释放 Lease |
 | `core/serial_port*.go` / `vserial*.go` | 跨平台串口与 VirtualCOM / PTY 虚拟串口管理 | 按平台条件编译，统一上层接口 |
 | `core/*_v16.go` / `store_lock*.go` | SQLite v1.6.0 存储、切卷、归档、恢复、诊断包与多实例锁 | 纯 Go `modernc.org/sqlite`，无 CGO 依赖 |
 | `core/update*.go` / `safe_file.go` | 更新清单校验、ZIP 安全解压、原子替换回滚与有界安全读写 | 拒绝路径穿越、符号链接与固定临时文件竞态 |
@@ -157,9 +200,9 @@ CommBox / VirtualCOM
 
 | 阶段 | 重点建设内容 |
 | :--- | :--- |
-| **P0：发布与证据链完善** | 推进 `v1.1.3` 更新安全与回归收口；按共享规范 `v1.6.0-r2.1` 持续对齐 `.seraw` EVR1 独立原始段与 PCAPNG 网络层抓包联动 |
-| **P1：协议解析插件化** | 在原生字节零篡改前提下，扩展常用工业帧（Modbus RTU/ASCII、DL/T645、自定义定长/分隔符帧）的轻量字段高亮与实时数值解码视图 |
-| **P2：跨端与模板协作** | 评估为 Linux 边缘设备提供复用 `core/engine` 与 `core/*_v16` 的本地 Web 调试控制台；支持导出/导入脱敏后的连接配置、定时发送组与自动应答规则包 |
+| **P0：发布与诊断底座** | 推进 `v1.1.3` 更新安全与回归收口；落地 `core/diag_snapshot.go` 多会话快照与帧 Diff 底座及 `.seraw` EVR1 规范对齐 |
+| **P1：规则预判与 Sidecar 联动** | 落地 `core/diag_rules.go`（粘包/CRC/桥接环路/重连风暴）、`core/diag_sidecar_link.go` 与脱敏 AI 证据包预览确认；扩展常用工业帧轻量字段高亮 |
+| **P2：跨端面板与模板协作** | 接入 Windows / macOS 单视图诊断联动与 Linux CLI JSON 输出；评估复用 `core/engine` 与 `core/*_v16` 的本地 Web 控制台及脱敏会话模板同步 |
 
 ---
 
@@ -177,5 +220,6 @@ CommBox / VirtualCOM
 
 | 文档版本 | 产品基线 | 日期 | 修订内容 |
 | :--- | :--- | :--- | :--- |
+| v1.2.0 | CommBox v1.1.2 · VirtualCOM v0.2.3 | 2026-12-18 | 新增 3.4 节「诊断联动工作台（多会话快照/帧 Diff、粘包/CRC/桥接规则、Sidecar v2 证据联动）」，同步第 4 节架构、第 8 节路线与 `README.md` |
 | v1.1.0 | CommBox v1.1.2 · VirtualCOM v0.2.3 | 2026-12-16 | 按四软件统一 9 节骨架重构；将 VirtualCOM 联动并入第 3 节；对照 `serial-tool` 真实源码补全 `core/` 与 `apps/` 模块映射、`.seraw` 衔接、v1.1.2 发行资产清单及参考文档节 |
 | v1.0.0 | CommBox v1.1.2 · VirtualCOM v0.2.3 | 2026-12-16 | 建立 CommBox 与 VirtualCOM 初始产品架构、SQLite v1.6.0、脱敏诊断包与安全更新设计基线 |
