@@ -1,12 +1,12 @@
 # S7 AI Studio 产品与技术设计方案
 
-> **文档版本：v1.2.1**
+> **文档版本：v1.3.0**
 > **产品基线：S7 AI Studio v1.6.3（含 main 最新低分辨率适配）**
 > **软件仓库：`xiaolengWangWang/s7-ai-studio`**
 > **设计归档仓库：`xiaolengWangWang/design-scheme`**
-> **范围：产品定位、版本基线、经典 S7 TCP 与兼容配置、真实包架构与模块边界、SQLite v1.6.0 与 `.s7raw` 专属证据衔接、跨平台交付、安全更新与演进路线**
+> **范围：产品定位、版本基线、经典 S7 TCP 与兼容配置、诊断联动工作台（DB/M/I/Q 快照对比、S7 规则预判、只读 AI 证据包与低分辨率单视图联动）、真实包架构与模块边界、SQLite v1.6.0 与 `.s7raw` 专属证据衔接、跨平台交付、安全更新与演进路线**
 
-本文档统一定义 S7 AI Studio 的产品边界、核心功能、PLC 系列兼容配置、真实代码架构与模块职责、SQLite v1.6.0 专属证据模型、跨平台交付形态、安全更新机制及后续演进路线。
+本文档统一定义 S7 AI Studio 的产品边界、核心功能、PLC 系列兼容配置、诊断联动工作台规范、真实代码架构与模块职责、SQLite v1.6.0 专属证据模型、跨平台交付形态、安全更新机制及后续演进路线。
 
 ---
 
@@ -67,6 +67,9 @@ S7 AI Studio ──► TCP Connect (默认 102) ──► TPKT ──► COTP (C
 | **SIMATIC S5** | 规划独立 S5 / 网关驱动，不通过经典 S7 TCP 模拟 |
 | **Generic S7 TCP** | 用户显式填写 TSAP 与映射参数 |
 
+- 配置档案仅提供参数默认值与一键恢复能力，所有参数均可见、可覆盖、可导出，且不作为 PLC 身份识别依据。
+- 后续扩展协议（PPI、OPC UA、专用网关、S5、S7 符号访问）各自作为独立驱动实现，不与经典 S7 TCP 混淆。
+
 ### 3.2 地址、数据类型与点表
 
 - **绝对地址与 V/VM 映射**：支持 DB、M、I、Q 区（如 `DB1.DBX0.0`、`DB1.DBB0`、`DB1.DBW2`、`DB1.DBD4`、`MW10`、`I0.0`、`Q0.0`），校验 24 位地址范围与字节/位宽度；BOOL 按单位地址处理；V/VM 映射仅对适用系列生效，工作区与诊断同时保留原始 V 地址与解析后的 DB 地址。
@@ -75,9 +78,50 @@ S7 AI Studio ──► TCP Connect (默认 102) ──► TPKT ──► COTP (C
 
 ### 3.3 调度、轮询、写入控制与诊断
 
-- **PDU 调度与重连**：按协商 PDU 长度动态计算请求/响应预算；支持兼容 BYTE 与 Telegraf `wordLen` 模式；超大数据按字节分段读取（非原子快照）；部分失败时保留已完成项（`GOOD`），未完成项标 `UNKNOWN`；单会话通过统一操作门控串行调度，连接代次变化后旧请求失效，迟到响应标为 `LATE / UNEXPECTED`；断线退避重连仅恢复只读轮询。
+- **PDU 调度与重连**：按协商 PDU 长度动态计算请求/响应预算；支持兼容 BYTE 模式与 Telegraf `wordLen` 模式；超大数据按字节分段读取（非原子快照）；部分失败时保留已完成项（`GOOD`），未完成项标 `UNKNOWN`；单会话通过统一操作门控串行调度，连接代次变化后旧请求失效，迟到响应标为 `LATE / UNEXPECTED`；断线退避重连仅恢复只读轮询。
 - **写入控制链路**：结果表单击选择、双击有效数据行打开独立控制弹窗（过滤后映射回真实行）；BOOL 快捷按钮仅填充目标值不直接下发；写前执行原值读取、预览与二次确认；仅执行一次逻辑写入，区分 `CONFIRMED` / `REJECTED` / `UNKNOWN`，并按 **0 ms / 200 ms / 1000 ms** 采样回读输出 `PASS` / `MISMATCH` / `CHANGED_AFTER_MATCH` / `UNKNOWN`。
 - **趋势、主题与诊断**：内置 10 套柔色主题（支持浅/深色映射与跟随系统）；实时趋势支持每点 600 样本、最多 32 点、单图 6 曲线及 CSV 导出；支持 TCP/COTP/PDU 分阶段连接诊断、本地规则智能诊断（`internal/diagnosis`）及只读 AI 诊断辅助（`internal/ai`）；报文详情与原始字节按需加载。
+
+### 3.4 诊断联动工作台（DB/M/I/Q 快照对比、S7 规则预判与只读 AI 证据包）
+
+对齐 `modbus-ai-studio v2.8.12` 的「纯 Go 核心 + 单视图联动 + 250 ms 节流」骨架，在不推翻单击选中、双击打开独立控制弹窗与 `internal/service` 写入安全门控的前提下，建立面向 S7 绝对地址与分阶段握手的诊断联动工作台：
+
+#### 3.4.1 模块拆分与分层边界
+
+| 模块路径 | 层级 | 核心职责 | 对齐现有模块 |
+| :--- | :--- | :--- | :--- |
+| `internal/diagnosis/s7_change.go` | 纯 Go 引擎 | 实时值变化追踪、涨跌/翻转/异常判定、3 秒线性衰减计算与 500 条环形缓冲 | 复用 `internal/device` 地址与质量模型 |
+| `internal/diagnosis/s7_snapshot.go` | 纯 Go 引擎 | DB/M/I/Q（含 V/VM 映射）不可变快照抓取、基准置顶锁定、双快照 Diff 与 UTF-8 BOM CSV 导出 | 复用 `internal/pointtable` 与 `s7_packet_targets` 语义 |
+| `internal/diagnosis/s7_rules.go` | 纯 Go 引擎 | 确定性 S7 规则预判（TCP/COTP/PDU 阶段失败、PLC Error Class/Code、I/PE 只读区误写、REAL 字节序/NaN、写后 0/200/1000ms 回读异常） | 扩展现有 `internal/diagnosis` |
+| `internal/diagnosis/s7_bundle.go` | 纯 Go 引擎 | 打包点位元数据、原始/映射双地址、近期跳变、命中规则及 `s7_packet_details` 前后 ±5 帧上下文，供只读 AI 预览 | 复用 `internal/ai` 冻结证据契约 |
+| `internal/ui/s7_workbench_panel.go` | Fyne 复合面板 | 现有报文/诊断区内的单一非模态「诊断联动」视图（`规则预判` / `快照对比` / `AI 证据包` 三段子视图 + 双向滚动适配） | 对齐低分辨率滚动与 `locked(...)` 规范 |
+
+#### 3.4.2 核心数据结构与 S7 语义对齐
+
+- **点位键与快照（`S7PointKey`）**：包含 `Area`（`DB` / `M` / `I` / `Q`）、`DBNumber`、`ByteOffset`、`BitOffset`、`DataType`、`MappedFromV`（保留用户原始 V/VM 地址以便与解析后的 DB 地址对照）；快照来源支持 `manual` / `auto_before_write` / `auto_on_readback_mismatch` / `auto_on_disconnect`（上限 20 份，基准置顶锁定）。
+- **Diff 状态与强约束**：输出 `unchanged` / `modified` / `added` / `removed` / `faulted`；筛选、排序后点击差异行仅按 `S7PointKey` 与当前连接代次定位，禁止用显示行号反查控制目标；`I / PE` 区点位在快照与诊断区明确标注「只读禁写」。
+
+#### 3.4.3 确定性规则引擎与只读 AI 证据包
+
+| 规则 ID | 触发条件 | 诊断结论与排查方向 |
+| :--- | :--- | :--- |
+| `S7_HANDSHAKE_STAGE` | TCP 成功但 COTP 或 Setup Communication 失败 | 核对 `Rack / Slot`、`Local/Remote TSAP` 与网关非标准 Setup 响应兼容；**禁止直接推断为 DB 地址错误** |
+| `S7_PLC_ERROR_CODE` | `s7_packet_details` 含非零 Error Class / Code | 保留原始 Error Class/Code 与 PDU Reference，区分区域拒绝、地址越界与 CPU 保护 |
+| `S7_WORDLEN_MISMATCH` | `Telegraf wordLen` 模式与响应长度/类型冲突 | 对比 `BYTE` 兼容模式与 `wordLen`（`BIT=0x01` ~ `REAL=0x08`）映射差异 |
+| `S7_REAL_NAN_ENDIAN` | `REAL / LREAL` 出现 `NaN` / `Inf` 或突变 | 核对字节序与写入前 `NaN/Inf` 拦截记录 |
+| `S7_READBACK_VERDICT` | 0 / 200 / 1000 ms 回读出现 `MISMATCH` / `CHANGED_AFTER_MATCH` / `UNKNOWN` | 关联同一 `control_group`，明确提醒 **`UNKNOWN` 禁止自动重发、不自动恢复原值** |
+| `S7_SUDDEN_ZERO_DROP` | 非零值突降至 `0` 且伴随 `connection_generation` 变更 | 区分断线重连清零与设备复位，回指最近 `RECONNECT` 事件 |
+
+- **只读 AI 证据包**：默认脱敏目标 IP/端口、密码、Token、私钥与全量原始载荷；附带 `session_uid`、`connection_generation`、`control_group`、`pdu_reference` 与前后 ±5 帧报文摘要，经用户预览确认后送入只读 AI，严禁触发控制或修改 TSAP/PDU。
+
+#### 3.4.4 交互布局、节流与 P0/P1/P2 实施计划
+
+- **单视图三段切换与低分辨率适配**：在现有报文/诊断区域内提供单一「诊断联动」视图（顶部固定显示目标地址、V→DB 映射、质量徽章与 `拍快照 / 设为基准`；内部切换 `规则预判` / `快照对比` / `AI 证据包`），复用双向滚动与确认框独立滚动，避免新增多 Tab 挤占银河麒麟 `800×600` 空间。
+- **性能与线程安全**：轮询热路径仅写内存状态，由单一 **250 ms** 节拍器批量刷新（≤ 4 FPS），高亮 3 秒衰减回收（`ChangeError` 常驻直至恢复）；面板折叠或切出 `快照对比` 时暂停 Diff 重算；`s7_packet_details` 按需后台懒查，UI 单测延续 `locked(...)` 与闭包外断言。
+- **分期计划**：
+  - **P0**：`s7_change.go`、`s7_snapshot.go`、单测 + `s7_workbench_panel.go`（`快照对比` 子视图、UTF-8 BOM CSV）。
+  - **P1**：`s7_rules.go`、`s7_bundle.go`、单测 + `规则预判 / AI 证据包` 子视图（0/200/1000ms 回读联动与脱敏预览）。
+  - **P2**：写入确认前自动快照（受 20 份上限管控）、与 `s7_query.go` 跨卷关联及 `s7-cli` JSON 诊断输出对齐。
 
 ---
 
@@ -94,14 +138,14 @@ S7 AI Studio
 │   └── cmd/s7-sim         独立合成 S7 TCP 故障注入模拟器
 │
 ├── 交互与运维层（internal/）
-│   ├── internal/ui        桌面工作台（含低分辨率双向滚动与确认框滚动适配）、十套柔色主题、S7 历史筛选
+│   ├── internal/ui        桌面工作台（含低分辨率双向滚动、确认框滚动与单视图诊断联动）、十套柔色主题、S7 历史筛选
 │   ├── internal/cli       命令行参数解析、读写执行与点表核对实现
 │   └── internal/update    512 MiB 下载限额、SHA-256 校验、安装互斥锁与 .old 备份回滚保护
 │
 ├── 业务与诊断层（internal/）
 │   ├── internal/service   会话生命周期、串行门控、轮询、取消、重连与写入安全验证
 │   ├── internal/pointtable CSV/XLSX 与 viSCADA 属性标识解析、期望值核对
-│   ├── internal/diagnosis 连接与报文离线规则诊断
+│   ├── internal/diagnosis 连接/报文离线规则诊断、S7 变化快照、规则预判与只读 AI 证据包
 │   ├── internal/ai        只读 AI 诊断证据构建与调用
 │   └── internal/simulator 合成 S7 TCP 服务端与故障注入
 │
@@ -124,7 +168,7 @@ S7 AI Studio
 | `internal/s7` | TPKT/COTP/S7 协议建连、PDU 协商、BYTE/`wordLen` 读写与分批 | 桌面与 CLI 共用，不复制实现 |
 | `internal/service` | 会话生命周期、请求串行化、轮询、取消、重连与写入验证 | 统一执行写入授权、输入区拦截与代次校验 |
 | `internal/pointtable` | CSV/XLSX 与 viSCADA 属性标识解析、期望值核对 | 保留原始行号，拒绝静默丢弃 |
-| `internal/diagnosis` / `internal/ai` | 离线规则诊断与只读 AI 诊断辅助 | 严格只读，不触发控制或主动扫描 |
+| `internal/diagnosis` / `internal/ai` | 离线规则诊断、S7 快照 Diff、规则预判与只读 AI 证据包 | 严格只读，不触发控制或主动扫描 |
 | `internal/recorder` | SQLite 存储、只读预检、S7 专属表查询、分卷压缩与诊断包 | 新旧卷物理隔离，不自动改写旧库 |
 | `internal/update` | 安全更新下载校验、安装互斥锁与备份回滚 | 拒绝路径穿越与并发覆盖，保留用户数据 |
 | `internal/ui` / `internal/cli` | 桌面工作台与命令行入口 | UI 线程不做阻塞 I/O，复用 `service` 层 |
@@ -179,10 +223,10 @@ S7 AI Studio
 
 | 阶段 | 重点建设内容 |
 | :--- | :--- |
-| **P0：S7 专属证据存储** | 落地 `s7_capture_files` / `s7_write_batches` / `s7_raw_packets` / `s7_decoded_packets`、`.s7raw` EVR1 写入器、先 Sync 后索引事务、崩溃对账及完整 Volume 归档恢复 |
-| **P1：抓包与故障窗口** | 建立 `s7_pcap_files` / `s7_tcp_connections` / `s7_tcp_packets`、TCP 流重组关联、`RING / ERROR_AUTO`（30s/10s）故障窗口与 Capture Gap 统计 |
+| **P0：S7 专属证据存储与诊断底座** | 落地 `s7_capture_files` / `s7_write_batches` / `s7_raw_packets` / `s7_decoded_packets`、`.s7raw` EVR1 写入器、先 Sync 后索引事务、崩溃对账及完整 Volume 归档恢复；落地 `s7_change.go` / `s7_snapshot.go` DB/M/I/Q 快照与变化高亮底座 |
+| **P1：抓包窗口、规则预判与 AI 包** | 建立 `s7_pcap_files` / `s7_tcp_connections` / `s7_tcp_packets`、TCP 流重组关联、`RING / ERROR_AUTO`（30s/10s）故障窗口与 Capture Gap 统计；落地 `s7_rules.go` / `s7_bundle.go` 与单视图「诊断联动」面板 |
 | **P1：GUI 证据分析** | 在现有报文页与历史窗口扩展 S7 字段树解析、请求/响应时间线、PCAPNG 导出入口、PLC Error Class/Code 检索与诊断包预览 |
-| **P2：协议与平台扩展** | 独立实现 PPI、OPC UA、S5/网关驱动；扩展多设备组工作区、长期历史趋势及 Linux/macOS/Web 正式交付形态 |
+| **P2：协议与平台扩展** | 独立实现 PPI、OPC UA、S5/网关驱动；扩展多设备组工作区、长期历史趋势、写前自动快照、CLI JSON 诊断输出及 Linux/macOS/Web 正式交付形态 |
 
 ---
 
@@ -199,6 +243,7 @@ S7 AI Studio
 
 | 文档版本 | 产品基线 | 日期 | 修订内容 |
 | :--- | :--- | :--- | :--- |
+| v1.3.0 | v1.6.3 + main | 2026-12-18 | 新增 3.4 节「诊断联动工作台（DB/M/I/Q 快照对比、S7 规则预判与只读 AI 证据包）」，同步第 4 节架构、第 8 节路线与 `README.md` |
 | v1.2.1 | v1.6.3 + main | 2026-12-16 | 对照 `s7-ai-studio` 真实源码补全 `internal/ai`、`internal/transport`、`internal/cli`、`internal/update` 及 `recorder` 源码映射（`s7_preflight.go`、`s7_details.go`、`s7_query.go`），并同步 v1.6.3 发行资产名称 |
 | v1.2.0 | v1.6.3 + main | 2026-12-16 | 按四软件统一 9 节骨架重构；同步银河麒麟低分辨率窗口与写入确认框滚动适配；区分已落地 `s7-v1600` 隔离卷与待实施 `.s7raw` 目标；补齐跨平台矩阵与安全更新机制 |
 | v1.1.0 | v1.6.3 | 2026-12-16 | 同步 v1.6.3 基线（S7-200 非标准 Setup 响应兼容、Telegraf 1.33.0 `wordLen` 读取模式、按系列预填高级连接默认值） |
