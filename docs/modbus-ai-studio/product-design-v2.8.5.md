@@ -1,7 +1,7 @@
 # Modbus AI Studio 产品与技术设计方案
 
-> **文档版本：v2.8.14**
-> **产品基线：Modbus AI Studio v2.8.9（正式发布）+ v2.8.10（`main` 提交 `95d6801` 发布维护）**
+> **文档版本：v2.8.15**
+> **产品基线：Modbus AI Studio v2.8.14（正式发布，17 项全平台资产）+ `main`（已合入 PR #37，PR #38 验证中）**
 > **软件仓库：`xiaolengWangWang/modbus-ai-studio`**
 > **设计归档仓库：`xiaolengWangWang/design-scheme`**
 > **范围：产品定位、版本基线（含 v2.8.5–v2.8.10 演进）、协议与核心功能、核心功能流程图、GUI 菜单重构与界面优化、点表与文件导入规范（P0/P1/P2 落地与预览）、实时与历史日志多关键词筛选、诊断联动工作台（已落地初版与单标签页合并目标）、真实包架构与模块边界、SQLite v1.6.0 与 `.mbraw`/PCAPNG 证据体系、跨平台交付矩阵、安全更新与 30 MiB 发布门禁、v2.9.0 统一发版演进路线**
@@ -391,9 +391,14 @@ flowchart LR
 
 ## 8. 后续演进路线（`v2.9.0` 统一实现与合并发版规划）
 
-> **已完成里程碑（`v2.8.6`–`v2.8.10`）**：点表导入 P0/P1/P2 核心引擎与桌面 CSV 编码校验、模板导出、探测结果筛选转点表草稿直通预览；诊断工作台纯 Go 引擎（`internal/diag`）与桌面只读快照对比初版；实时与历史日志多关键词组合筛选及 HEX CSV 导出；诊断与只读竞态测试及 Windows 30 MiB 发布校验门禁。
+> **已完成里程碑（`v2.8.6`–`v2.8.14` + `main`）**：
+> - `v2.8.11`（PR #32）：单标签页「诊断台」、3 秒变更高亮与三套工作区布局预设。
+> - `v2.8.12`（PR #33）：SQLite ±5 帧报文上下文钻取与 AI 证据包闭环。
+> - `v2.8.13`（PR #34/#35）：`.mbraw` + PCAPNG 双轨时间线对齐引擎并接入诊断台 AI 证据包。
+> - `v2.8.14`（PR #36）：点表导入 P1 三策略选择器（替换 / 追加合并 / 新建窗口）。
+> - `main`（[PR #37](https://github.com/xiaolengWangWang/modbus-ai-studio/pull/37) 已合入）：链路质量画像与只读通信体检（按站号/功能码统计 RTT P50/P95/P99、抖动与 6 条只读健康规则）。
 >
-> **当前进行中**：[`modbus-ai-studio` PR #32 (Draft)](https://github.com/xiaolengWangWang/modbus-ai-studio/pull/32)（`feat/diagnostic-workbench-ui`）正在推进单标签页诊断工作台整合。
+> **当前进行中**：[`modbus-ai-studio` PR #38](https://github.com/xiaolengWangWang/modbus-ai-studio/pull/38)（`feat/readonly-checklist`）正在 CI 验证只读现场点检与点表批量联调核对引擎（支持位点、缓存新鲜度、死值对比、SHA-256 指纹与 HTML/Markdown/CSV 防公式注入导出）。
 >
 > **统一发版策略**：以下四大能力模块全部纳入 **`v2.9.0`** 统一实现与合并发版，发版前均须通过 `scripts/check_release.py`（含 Windows 标准版 `31,457,280` 字节体积上限）、`scripts/check_docs.py` 及只读/诊断竞态测试门禁。
 
@@ -416,7 +421,14 @@ flowchart LR
 
 - **标准化只读现场点检（Checklist 模式）**：基于点表与规则模板一键执行只读巡检，输出带原始报文引用与 SHA-256 校验的交付报告（HTML / Markdown / CSV）。
 - **多从站网关拓扑探测**：针对 Modbus TCP 网关下挂多台 RS-485 从站场景，批量探测活跃 Unit ID 并按站号自动生成多读取窗口。
-- **采集生态配置互通**：支持将验证通过的点表直接导出为 **Telegraf (`inputs.modbus`)、viSCADA 属性表、Node-RED** 配置片段，减少联调后二次手工录入。
+- **采集生态配置互通（PR #39 详细设计）**：新增零第三方依赖纯 Go 导出引擎 `internal/export/ecosystem.go` 与桌面端「生态配置导出中心」`internal/ui/export_center_ui.go`（`读取 → 导出到下游平台…`），直接消费工作区已验证的 `points.Point` 与连接参数，执行只读预检（拦截空点表、自动消歧空点名/重名、合并同一寄存器位点 `40001#3` 并在注释标注位映射、校验 `STRING` 长度），一键预览、复制并保存三类配置：
+  1. **Telegraf `[[inputs.modbus]]` TOML（`.conf`）**：自动生成 TCP/RTU `controller`、`slave_id`、`configuration_type = "register"`，按 `Area` 分组展开 `address` 数组并映射 `data_type`/`byte_order`/`scale`。
+  2. **viSCADA 物模型与点表 CSV（UTF-8 BOM `.csv`）**：输出标准 14 列（点位名称、规范化标识符、数据区、0-based 偏移、Modicon 地址、类型、字节序、位号、缩放、单位、读写权限、上下限与升序枚举字典）。
+  3. **Node-RED Flow JSON（`.json`）**：生成确定性节点 ID 的可导入流（`modbus-client` 配置节点 + 按 `Area` 与 ≤120 寄存器连续块合并分片的 `inject → modbus-flex-getter → function 解码 → debug`）。
+- **高频体验与稳定性优化（PR #40 规划）**：
+  - **智能空洞感知轮询分片合并**：按最大块长（默认 120）与最大空洞（默认 4）自动合并离散寄存器读取；遇 `0x02` 自动二分拆块并记录会话级空洞黑名单。
+  - **AI 证据包隐私脱敏与 Token 预算裁剪**：支持内网 IP/串口路径一键掩码，按上下文预算优先保留异常点位、链路告警与前后 ±5 帧原始报文。
+  - **跨平台体验对齐**：macOS API Key 迁移至 Keychain；Linux/麒麟 1366×768 窄屏弹窗自适应滚动。
 - **故障注入模拟器增强（`modbus-sim`）**：支持按站号/功能码注入可控延迟、丢包、CRC 错误、半包/粘包与异常码 `0x01–0x0B`，用于现场预演与自动化回归。
 
 ### 8.4 模块 D：离线取证、CLI 自动化与四软件协同（`v2.9.0`）
@@ -441,6 +453,7 @@ flowchart LR
 
 | 文档版本 | 产品基线 | 日期 | 修订内容 |
 | :--- | :--- | :--- | :--- |
+| v2.8.15 | v2.8.14 + `main` (PR #37) | 2026-12-19 | 同步 `v2.8.11`–`v2.8.14` 正式发版与 PR #37（链路质量画像）合入、PR #38（只读现场点检）进展；补充 PR #39 工业生态一键配置导出中心（Telegraf / viSCADA / Node-RED 预检与映射规范）及 PR #40 智能空洞感知分片、AI 证据包脱敏与跨平台优化设计，同步更新 `README.md` |
 | v2.8.14 | v2.8.9 + v2.8.10 (`main`) | 2026-12-18 | 将原 `v2.9.0`、`v2.10.0` 与 `v3.0.0` 全部演进能力合并收敛至 **`v2.9.0` 统一实现与合并发版目标**（按模块 A/B/C/D 组织：桌面工作台整合与布局预设、深度诊断与双轨时间线、标准化点检与生态互通、离线取证与 CLI/四软件协同），同步 3.6/3.8.1 目标归属与 `README.md` |
 | v2.8.13 | v2.8.9 + v2.8.10 (`main`) | 2026-12-18 | 对齐 `modbus-ai-studio` 真实代码与 `v2.8.6`–`v2.8.10` 发布进展：升级产品基线与发行资产表至 `v2.8.9`，补充 `v2.8.8`/`v2.8.9` 点表 CSV 编码校验、探测转草稿直通预览、桌面只读诊断工作台初版及实时/历史日志多关键词筛选与 HEX 导出；补充 `v2.8.10` 诊断/只读竞态测试与 Windows 30 MiB 发布门禁（`scripts/check_release.py` / `check_docs.py`）；校准 3.7/3.8 节源码文件映射并扩展第 8 节演进路线 |
 | v2.8.12 | v2.8.5 + main | 2026-12-18 | 重设计 3.8 节诊断联动工作台 Fyne 面板与布局交互：将「快照对比」与「诊断台」合并为单一非模态「诊断台」标签页（`规则预判 / 快照对比 / AI 证据包` 三段子视图），明确布局预设联动子视图、窄窗 `wrappingScrollLayout` 滚动与防抢焦点边界，并同步第 4 节、第 8 节与 `README.md` |
